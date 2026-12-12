@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>小雞過馬路</title>
+  <style>
+    *{box-sizing:border-box;user-select:none;-webkit-user-select:none;margin:0;padding:0}
+    html,body{width:100%;height:100%;overflow:hidden;background:#86efac;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans TC",sans-serif}
+    #gameCanvas{display:block;width:100%;height:100%;touch-action:none}
+    #hud{position:fixed;top:16px;left:16px;right:16px;display:flex;align-items:center;gap:10px;pointer-events:none;z-index:10}
+    .score-box,.best-box{background:rgba(255,255,255,.9);border:2px solid #cbd5e1;border-radius:14px;padding:6px 14px;box-shadow:0 4px 10px rgba(15,23,42,.12)}
+    .score-label{font-size:11px;font-weight:700;color:#64748b}
+    .score-val{font-size:24px;font-weight:900;color:#16a34a;line-height:1.1}
+    .best-val{font-size:24px;font-weight:900;color:#ea580c;line-height:1.1}
+    .sound-btn{margin-left:auto;width:44px;height:44px;border-radius:14px;border:2px solid #cbd5e1;background:rgba(255,255,255,.92);font-size:20px;cursor:pointer;pointer-events:auto;box-shadow:0 4px 10px rgba(15,23,42,.12)}
+    .overlay{position:fixed;inset:0;background:rgba(15,23,42,.5);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);display:flex;align-items:center;justify-content:center;padding:20px;z-index:20}
+    .overlay.hidden{display:none !important}
+    .panel{background:#fff;border:2px solid #cbd5e1;border-radius:24px;padding:26px 22px;width:100%;max-width:360px;text-align:center;color:#1e293b;box-shadow:0 20px 40px rgba(15,23,42,.25)}
+    .emoji-icon{font-size:54px;margin-bottom:6px}
+    .title{font-size:28px;font-weight:900;color:#0f172a;margin-bottom:6px}
+    .subtitle{font-size:13px;color:#64748b;margin-bottom:18px}
+    .tips{background:#f8fafc;border:1.5px solid #e2e8f0;border-radius:14px;padding:12px;margin-bottom:18px;font-size:14px;color:#334155;display:flex;flex-direction:column;gap:6px}
+    .result-row{display:flex;justify-content:space-around;background:#f8fafc;border:1.5px solid #e2e8f0;border-radius:14px;padding:12px;margin-bottom:18px;font-size:16px}
+    .action-btn{width:100%;padding:14px;border:none;border-radius:14px;background:#16a34a;color:#fff;font-size:18px;font-weight:900;cursor:pointer;box-shadow:0 6px 16px rgba(22,163,74,.35)}
+    .action-btn:active{transform:scale(.97)}
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas"></canvas>
+
+  <div id="hud">
+    <div class="score-box"><div class="score-label">目前步數</div><div class="score-val" id="scoreVal">0</div></div>
+    <div class="best-box"><div class="score-label">最高紀錄</div><div class="best-val" id="bestVal">0</div></div>
+    <button type="button" class="sound-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+  </div>
+
+  <div class="overlay" id="startOverlay">
+    <div class="panel">
+      <div class="emoji-icon">🐥</div>
+      <div class="title">小雞過馬路</div>
+      <div class="subtitle">點擊螢幕向前跳・左右滑動閃避車輛與落水</div>
+      <div class="tips">
+        <div>👆 <b>輕點一下</b>：向前跳一格</div>
+        <div>👈👉 <b>左右滑動</b>：向左 / 右橫移</div>
+      </div>
+      <button type="button" class="action-btn" onclick="startGame()">開始過馬路</button>
+    </div>
+  </div>
+
+  <div class="overlay hidden" id="overOverlay">
+    <div class="panel">
+      <div class="emoji-icon" id="overIcon">💥</div>
+      <div class="title" id="overTitle">被車撞扁啦！</div>
+      <div class="subtitle">再試一次挑戰更高分數！</div>
+      <div class="result-row">
+        <div>本次分數：<b id="finalScore">0</b></div>
+        <div>最高紀錄：<b id="finalBest">0</b></div>
+      </div>
+      <button type="button" class="action-btn" onclick="startGame()">再玩一次</button>
+    </div>
+  </div>
+
+  <script>
+    var canvas = null, ctx = null;
+    var W = 375, H = 667, DPR = 1, COLS = 9, TILE = 42;
+    var state = 'MENU', score = 0;
+    var bestScore = Number(localStorage.getItem('chicken_best_score') || 0);
+    var soundOn = true, audioCtx = null;
+    var player = { col: 4, row: 0, x: 0, hopAnim: 0 };
+    var cameraRow = 0, lanes = [], touchStartX = 0, touchStartY = 0;
+
+    function ensureAudio() {
+      try {
+        if (!audioCtx) { var AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+      } catch (e) {}
+    }
+
+    function playTone(freq, endFreq, dur, type, vol) {
+      if (!soundOn) return;
+      ensureAudio();
+      if (!audioCtx) return;
+      try {
+        var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.type = type || 'sine';
+        o.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        if (endFreq) o.frequency.exponentialRampToValueAtTime(endFreq, audioCtx.currentTime + dur);
+        g.gain.setValueAtTime(vol || 0.15, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime + dur);
+      } catch (e) {}
+    }
+
+    function resize() {
+      canvas = document.getElementById('gameCanvas');
+      if (!canvas) return;
+      ctx = canvas.getContext('2d');
+      DPR = Math.min(window.devicePixelRatio || 1, 2);
+      W = window.innerWidth || 375; H = window.innerHeight || 667;
+      canvas.width = Math.floor(W * DPR); canvas.height = Math.floor(H * DPR);
+      if (ctx) ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      TILE = Math.max(38, Math.floor(W / COLS));
+      COLS = Math.ceil(W / TILE);
+    }
+
+    function createLane(row) {
+      if (row <= 1) return { row: row, type: 'grass', items: [] };
+      var diff = Math.min(1, row / 45), r = Math.random(), type = 'grass';
+      if (r < 0.48 + diff * 0.12) type = 'road';
+      else if (r < 0.76 + diff * 0.08) type = 'river';
+
+      var items = [], dir = Math.random() < 0.5 ? 1 : -1;
+      if (type === 'road') {
+        var speed = (65 + Math.random() * 85 + diff * 75) * dir;
+        var count = Math.random() < 0.45 ? 2 : 3, spacing = (COLS * TILE) / count;
+        var colors = ['#ef4444', '#3b82f6', '#f59e0b', '#8b5cf6', '#ec4899'];
+        for (var i = 0; i < count; i++) {
+          items.push({ x: i * spacing + Math.random() * 35, w: TILE * (Math.random() < 0.3 ? 1.65 : 1.25), speed: speed, color: colors[Math.floor(Math.random() * colors.length)] });
+        }
+      } else if (type === 'river') {
+        var logSpeed = (50 + Math.random() * 65 + diff * 55) * dir;
+        var logCount = 3, logSpacing = (COLS * TILE) / logCount;
+        for (var j = 0; j < logCount; j++) {
+          items.push({ x: j * logSpacing, w: TILE * (2.1 + Math.random() * 0.7), speed: logSpeed });
+        }
+      } else {
+        for (var c = 0; c < COLS; c++) {
+          if (Math.abs(c - Math.floor(COLS / 2)) > 1 && Math.random() < 0.22) items.push({ col: c });
+        }
+      }
+      return { row: row, type: type, items: items };
+    }
+
+    function getLane(row) {
+      while (lanes.length <= row + 18) lanes.push(createLane(lanes.length));
+      return lanes[row];
+    }
+
+    function isTreeAt(col, row) {
+      var lane = getLane(row);
+      if (!lane || lane.type !== 'grass') return false;
+      for (var i = 0; i < lane.items.length; i++) if (lane.items[i].col === col) return true;
+      return false;
+    }
+
+    window.startGame = function() {
+      document.getElementById('startOverlay').classList.add('hidden');
+      document.getElementById('overOverlay').classList.add('hidden');
+      resize();
+      lanes = [];
+      for (var i = 0; i < 25; i++) lanes.push(createLane(i));
+      score = 0; player.col = Math.floor(COLS / 2); player.row = 0;
+      player.x = player.col * TILE + TILE / 2; player.hopAnim = 0; cameraRow = 0;
+      state = 'PLAYING';
+      updateHUD(); ensureAudio();
+      playTone(420, 620, 0.1, 'triangle', 0.16);
+    };
+
+    window.toggleSound = function() {
+      soundOn = !soundOn;
+      document.getElementById('soundBtn').textContent = soundOn ? '🔊' : '🔇';
+    };
+
+    function updateHUD() {
+      document.getElementById('scoreVal').textContent = score;
+      document.getElementById('bestVal').textContent = bestScore;
+    }
+
+    function triggerGameOver(reason) {
+      if (state !== 'PLAYING') return;
+      state = 'GAMEOVER';
+      if (score > bestScore) { bestScore = score; localStorage.setItem('chicken_best_score', String(bestScore)); }
+      updateHUD();
+      document.getElementById('overIcon').textContent = reason === 'water' ? '💦' : '💥';
+      document.getElementById('overTitle').textContent = reason === 'water' ? '掉進河裡啦！' : '被車撞扁啦！';
+      document.getElementById('finalScore').textContent = score;
+      document.getElementById('finalBest').textContent = bestScore;
+      playTone(220, 90, 0.25, 'sawtooth', 0.2);
+      setTimeout(function() { document.getElementById('overOverlay').classList.remove('hidden'); }, 260);
+    }
+
+    function movePlayer(dCol, dRow) {
+      if (state !== 'PLAYING') return;
+      var nextRow = Math.max(0, player.row + dRow);
+      var currentCol = Math.round((player.x - TILE / 2) / TILE);
+      var nextCol = Math.max(0, Math.min(COLS - 1, currentCol + dCol));
+      if (isTreeAt(nextCol, nextRow)) { playTone(150, 120, 0.06, 'sine', 0.12); return; }
+      player.row = nextRow; player.col = nextCol;
+      player.x = nextCol * TILE + TILE / 2; player.hopAnim = 1;
+      if (player.row > score) { score = player.row; if (score > bestScore) bestScore = score; updateHUD(); }
+      playTone(360, 540, 0.07, 'triangle', 0.15);
+    }
+
+    function update(dt) {
+      if (player.hopAnim > 0) player.hopAnim = Math.max(0, player.hopAnim - dt * 7);
+      var targetCam = Math.max(cameraRow, player.row - 3);
+      cameraRow += (targetCam - cameraRow) * Math.min(1, dt * 6);
+
+      var maxW = COLS * TILE, startR = Math.max(0, Math.floor(cameraRow) - 2), endR = startR + Math.ceil(H / TILE) + 5;
+      for (var r = startR; r <= endR; r++) {
+        var lane = getLane(r);
+        if (lane.type === 'road' || lane.type === 'river') {
+          for (var i = 0; i < lane.items.length; i++) {
+            var it = lane.items[i]; it.x += it.speed * dt;
+            if (it.speed > 0 && it.x > maxW + 20) it.x = -it.w - 20;
+            if (it.speed < 0 && it.x + it.w < -20) it.x = maxW + 20;
+          }
+        }
+      }
+      if (state !== 'PLAYING') return;
+      if (player.row < cameraRow - 1.5) { triggerGameOver('car'); return; }
+
+      var curLane = getLane(player.row), pRadius = TILE * 0.28;
+      if (curLane.type === 'road') {
+        for (var j = 0; j < curLane.items.length; j++) {
+          var car = curLane.items[j];
+          if (player.x + pRadius > car.x + 4 && player.x - pRadius < car.x + car.w - 4) { triggerGameOver('car'); return; }
+        }
+      } else if (curLane.type === 'river') {
+        var onLog = null;
+        for (var k = 0; k < curLane.items.length; k++) {
+          var log = curLane.items[k];
+          if (player.x >= log.x - 4 && player.x <= log.x + log.w + 4) { onLog = log; break; }
+        }
+        if (!onLog) { triggerGameOver('water'); return; }
+        player.x += onLog.speed * dt;
+        if (player.x < pRadius || player.x > W - pRadius) { triggerGameOver('water'); return; }
+      }
+    }
+
+    function render() {
+      if (!ctx) return;
+      ctx.clearRect(0, 0, W, H);
+      var baseScreenY = H - TILE * 2.2, startR = Math.max(0, Math.floor(cameraRow) - 3), endR = startR + Math.ceil(H / TILE) + 6;
+
+      for (var r = startR; r <= endR; r++) {
+        var lane = getLane(r), y = baseScreenY - (r - cameraRow) * TILE;
+        if (lane.type === 'grass') {
+          ctx.fillStyle = r % 2 === 0 ? '#86efac' : '#4ade80';
+          ctx.fillRect(0, y, W, TILE + 1);
+          for (var i = 0; i < lane.items.length; i++) {
+            var tx = lane.items[i].col * TILE + TILE / 2;
+            ctx.fillStyle = '#15803d'; ctx.beginPath(); ctx.arc(tx, y + TILE * 0.45, TILE * 0.36, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#166534'; ctx.beginPath(); ctx.arc(tx, y + TILE * 0.36, TILE * 0.25, 0, Math.PI * 2); ctx.fill();
+          }
+        } else if (lane.type === 'road') {
+          ctx.fillStyle = '#334155'; ctx.fillRect(0, y, W, TILE + 1);
+          ctx.fillStyle = 'rgba(255,255,255,0.35)';
+          for (var dx = 10; dx < W; dx += 36) ctx.fillRect(dx, y + TILE - 3, 18, 2);
+          for (var j = 0; j < lane.items.length; j++) {
+            var car = lane.items[j];
+            ctx.fillStyle = car.color; ctx.beginPath(); ctx.roundRect(car.x, y + 5, car.w, TILE - 10, 8); ctx.fill();
+            ctx.fillStyle = 'rgba(255,255,255,0.75)';
+            var winX = car.speed > 0 ? car.x + car.w * 0.55 : car.x + car.w * 0.15;
+            ctx.fillRect(winX, y + 9, car.w * 0.28, TILE - 18);
+          }
+        } else if (lane.type === 'river') {
+          ctx.fillStyle = '#38bdf8'; ctx.fillRect(0, y, W, TILE + 1);
+          for (var k = 0; k < lane.items.length; k++) {
+            var log = lane.items[k];
+            ctx.fillStyle = '#92400e'; ctx.beginPath(); ctx.roundRect(log.x, y + 6, log.w, TILE - 12, 8); ctx.fill();
+            ctx.strokeStyle = '#78350f'; ctx.lineWidth = 2; ctx.stroke();
+          }
+        }
+      }
+
+      var py = baseScreenY - (player.row - cameraRow) * TILE + TILE / 2, hopOffset = Math.sin(player.hopAnim * Math.PI) * 12;
+      ctx.save();
+      ctx.fillStyle = 'rgba(15,23,42,.22)'; ctx.beginPath(); ctx.ellipse(player.x, py + TILE * 0.28, TILE * 0.26, TILE * 0.12, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(player.x, py - hopOffset, TILE * 0.32, 0, Math.PI * 2); ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = '#ca8a04'; ctx.stroke();
+      ctx.fillStyle = '#ef4444'; ctx.beginPath(); ctx.arc(player.x, py - hopOffset - TILE * 0.32, TILE * 0.1, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#0f172a'; ctx.beginPath(); ctx.arc(player.x - 5, py - hopOffset - 4, 2.5, 0, Math.PI * 2); ctx.arc(player.x + 5, py - hopOffset - 4, 2.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f97316'; ctx.beginPath(); ctx.moveTo(player.x - 4, py - hopOffset + 2); ctx.lineTo(player.x + 4, py - hopOffset + 2); ctx.lineTo(player.x, py - hopOffset + 8); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+
+    function init() {
+      resize(); updateHUD(); lanes = [];
+      for (var i = 0; i < 25; i++) lanes.push(createLane(i));
+      player.col = Math.floor(COLS / 2); player.x = player.col * TILE + TILE / 2;
+      window.addEventListener('resize', resize);
+
+      canvas.addEventListener('touchstart', function(e) {
+        e.preventDefault();
+        if (e.touches.length > 0) { touchStartX = e.touches[0].clientX; touchStartY = e.touches[0].clientY; }
+      }, { passive: false });
+
+      canvas.addEventListener('touchend', function(e) {
+        e.preventDefault();
+        if (state !== 'PLAYING' || e.changedTouches.length === 0) return;
+        var dx = e.changedTouches[0].clientX - touchStartX, dy = e.changedTouches[0].clientY - touchStartY;
+        if (Math.abs(dx) > 26 && Math.abs(dx) > Math.abs(dy)) movePlayer(dx > 0 ? 1 : -1, 0);
+        else if (dy > 35 && Math.abs(dy) > Math.abs(dx)) movePlayer(0, -1);
+        else movePlayer(0, 1);
+      }, { passive: false });
+
+      window.addEventListener('keydown', function(e) {
+        if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W' || e.key === ' ') movePlayer(0, 1);
+        else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') movePlayer(0, -1);
+        else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') movePlayer(-1, 0);
+        else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') movePlayer(1, 0);
+      });
+      canvas.addEventListener('mousedown', function() { movePlayer(0, 1); });
+
+      var last = performance.now();
+      function loop(now) {
+        var dt = Math.min((now - last) / 1000, 0.05); last = now;
+        update(dt); render(); requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+  </script>
+</body>
+</html>
